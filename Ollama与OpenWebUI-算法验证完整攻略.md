@@ -28,6 +28,8 @@
 8. [08 性能调优](#08-性能调优参数)
 9. [09 常见排错](#09-常见排错)
 10. [10 进阶扩展](#10-进阶扩展)
+11. [11 VS Code 接入本地模型](#11-vs-code-接入本地模型代码分析与写代码实战)
+12. [附录 A：更高性能设备可用的开源模型与查询渠道](#附录-a更高性能设备可用的开源模型与查询渠道)
 
 ## 01 这套组合能验证哪些算法
 
@@ -427,8 +429,214 @@ sudo sysctl iogpu.wired_limit_mb=26000
 - **一站式栈：**clone `mikeydiamonds/macOS-AI` 或 `Osmantic/ODS`，脚本起 Open WebUI + 搜索 + 向量库 + 工作流（Ollama 仍走原生）。
 - **换前端：**LibreChat、ChatGPT-Next-Web、KoboldCpp 都能指向 `localhost:11434/v1`。
 
+## 11 VS Code 接入本地模型：代码分析与写代码实战
+
+前面各章以 Open WebUI 作为交互前端。若主要目的是**写代码、分析本地工程**，更顺手的方式是把 VS Code 直接接到 Ollama——IDE 里补全、问答、改代码都在一个界面完成。
+
+### 11.1 需要先停掉 Open WebUI 吗？
+
+**不需要，两者可以完全并存。**理解这一点只要看清楚调用关系：
+
+```
+Open WebUI (localhost:8080) ─┐
+                             ├─→ Ollama (localhost:11434) → qwen2.5-coder:14b
+VS Code + Continue 插件 ─────┘
+```
+
+- Ollama 是**后端服务**，Open WebUI 和 Continue 只是两个**并列的客户端**，都通过 HTTP 调 Ollama 的 API。
+- 只要 `ollama serve`（或 `brew services`）在跑，两个前端随时可连，互不冲突。
+- **内存不会翻倍**：同一个模型（`qwen2.5-coder:14b`）只会被 Ollama 加载一份到 GPU/内存，两个客户端共享；只有同时发请求才会排队等待。
+
+> ✅ **结论：**不必 `stop open-webui`。想同时用浏览器问答和 IDE 写代码就都开着；想省资源，停掉 Open WebUI 进程（`open-webui serve` 所在终端 Ctrl+C，或 `brew services stop open-webui`）也不影响 VS Code 调用 Ollama。
+
+### 11.2 只用 VS Code + Ollama 的最小链路
+
+如果**完全不需要 Open WebUI**，最精简的组合只有三层：
+
+```
+VS Code (Continue 插件) → Ollama 服务 → qwen2.5-coder:14b
+```
+
+部署步骤：
+
+**① 确认 Ollama 服务在跑，且模型已就位**
+
+```bash
+ollama serve                       # 已在跑可跳过；或用 brew services start ollama
+ollama list                        # 确认有 qwen2.5-coder:14b
+curl http://localhost:11434/api/version   # 应返回 {"version":"..."}
+```
+
+**② （可选但推荐）建一个代码专用模型**
+
+默认的 `num_ctx` 偏小（约 4K），分析源码容易截断。用 Modelfile 调大上下文并固化中文指令：
+
+```bash
+cat > qwen-coder-code.Modelfile <<'EOF'
+FROM qwen2.5-coder:14b
+PARAMETER num_ctx 32768
+PARAMETER temperature 0.2
+PARAMETER top_p 0.9
+SYSTEM "你是资深代码助手。回答用中文，代码给出注释。分析时先给结论再给依据，指出潜在 bug 与改进点。请严格基于给定上下文回答，不要臆造。"
+EOF
+ollama create qwen-coder-code -f qwen-coder-code.Modelfile
+```
+
+**③ 安装 Continue 插件**
+
+- 打开 VS Code → 左侧 Extensions（扩展）→ 搜索 `Continue` → 安装（开发者 **Continue.dev**）
+- 装完左侧活动栏出现 Continue 图标
+
+> 若终端想用 `code` 命令而提示 command not found（如 VS Code 装在非标准位置），把实际路径加入 `~/.zshrc`：
+> ```bash
+> export PATH="/Applications/Visual Studio Code.app/Contents/Resources/app/bin:$PATH"
+> ```
+> 路径按你的实际安装位置调整，之后可用 `code --install-extension Continue.continue` 命令行安装。
+
+**④ 配置 Continue 连接 Ollama**
+
+Continue 新版本用 `~/.continue/config.yaml`：
+
+```yaml
+models:
+  - name: qwen2.5-coder:14b (本地)
+    provider: ollama
+    model: qwen2.5-coder:14b       # 与 ollama list 里的名字完全一致
+    apiBase: http://localhost:11434
+```
+
+若用第 ② 步的专用模型，把 `model` 改为 `qwen-coder-code`。老版本用 `~/.continue/config.json`：
+
+```json
+{
+  "models": [{
+    "title": "Qwen2.5-Coder 14B",
+    "provider": "ollama",
+    "model": "qwen2.5-coder:14b"
+  }]
+}
+```
+
+**⑤ 验证**
+
+用 VS Code 打开任意工程目录 → 点左侧 Continue 图标 → 输入"解释当前打开文件的结构"。能看到流式输出即表示接通。
+
+### 11.3 Continue 常用能力
+
+| 操作 | 用途 |
+| --- | --- |
+| 聊天框直接问 | 代码解释、写新代码、技术方案讨论 |
+| 选中代码 → Ask Continue | 针对选中片段提问、找 bug |
+| `@codebase` | 索引整个工程后做跨文件问答 |
+| Edit / Apply 模式 | 描述需求，让模型直接改代码 |
+| Tab 补全 | 行内代码补全（需模型支持 FIM） |
+
+> ⚠️ **能力边界：**14B 模型做单文件分析、函数级改写、代码解释很顺手；但**多步骤 Agent 任务**（自动跨十几个文件重构）规划能力有限，这类任务建议换云模型或更大的本地模型（如 30B MoE）。
+
+### 11.4 接入方式横向对比
+
+| 方式 | 适合场景 | 依赖 |
+| --- | --- | --- |
+| Open WebUI（第 04 章） | 浏览器问答、RAG 知识库、多模型 A/B | Ollama + Open WebUI |
+| **VS Code + Continue（本章）** | IDE 内写代码、补全、分析本地工程 | Ollama + VS Code 插件 |
+| Aider（CLI） | 终端里让 AI 直接改代码、自动 git commit | `pipx install aider-chat` |
+| Cline / Roo Code（插件） | Agent 式多文件改动、自动执行命令 | VS Code 插件 + OpenAI 兼容端点 |
+
+四者的后端都可以是同一个 Ollama，按需切换前端即可，模型只需加载一份。
+
 ---
 
-> **一句话总结：**M1 Pro 32GB 个人验证 = Ollama 原生 + Open WebUI(pip)，14B Q4 当主力，MoE 30B 尝鲜，32B 稠密只做短上下文；要速度补 mlx-lm，要训练上云。
+> **一句话总结：**M1 Pro 32GB 个人验证 = Ollama 原生 + Open WebUI(pip)，14B Q4 当主力，MoE 30B 尝鲜，32B 稠密只做短上下文；要速度补 mlx-lm，要训练上云；写代码则把 VS Code + Continue 直接接到 Ollama，无需停 Open WebUI。
 >
 > 文档基于 Ollama / Open WebUI 官方开源仓库整理，命令请以各自最新版本文档为准。
+
+## 附录 A：更高性能设备可用的开源模型与查询渠道
+
+本文推荐的模型（14B Q4、30B-A3B MoE 等）是按 **M1 Pro / 32GB** 这台机器的内存与 Metal 带宽选的。若换成更强设备（更大统一内存的 Mac、或多卡 NVIDIA 工作站），可解锁的开源模型范围会大很多。
+
+### A.1 先估算：你的设备能跑多大的模型
+
+选型前先算内存账，避免盲目 pull 大模型：
+
+| 设备内存 | 可跑规模（Q4 量化） | 说明 |
+| --- | --- | --- |
+| 32GB（本文基准） | 14B 稠密 / 30B MoE | 主力档，留余量给系统 |
+| 64GB | 32B 稠密 / 70B Q4（勉强） | 70B 需降 ctx，避免 swap |
+| 128GB | 70B Q4 / 120B MoE | 接近满血推理体验 |
+| 192GB+ / 多卡 GPU | 180B+ MoE、671B 满血 | 需专业硬件与并行策略 |
+
+粗略公式：**Q4 量化下，权重占用 ≈ 参数量(B) × 0.55 GB**，再预留 20–30% 给 KV cache 和系统。MoE 模型（如 A3B）只激活部分参数，同样内存能跑更大的总参数量。
+
+验证命令：
+```bash
+ollama pull <模型名>    # 看下载体积
+ollama ps               # 运行时看实际内存占用
+```
+
+### A.2 更强设备上的候选开源模型
+
+以下均来自 Ollama 官方模型库（`ollama.com/library`），可用 `ollama pull <名称>:<tag>` 直接拉取。
+
+#### 通用对话 / 推理
+
+| 模型 | 可用规模 | 特点 | 适合设备 |
+| --- | --- | --- | --- |
+| `qwen3.5` | 4B / 9B / 27B / 35B / 122B / 235B / 397B | 通义千问新一代，覆盖极大参数跨度，长的 397B 属 MoE | 64GB+ 起，大规格需 128GB+ |
+| `deepseek-v3.1` | 4B / 671B | DeepSeek 新一代，671B 为满血 MoE | 671B 需 192GB+ 或多卡 |
+| `deepseek-r1` | 7B / 14B / 32B / 70B / 671B | 显式思维链，强推理 | 70B 需 64GB+ |
+| `llama3.3` | 70B | Meta 旗舰稠密模型，生态最全 | 64GB+ |
+| `goliath` | 70B/120B 级别 | 大模型合并模型 | 128GB+ |
+| `command-a` / `command-r-plus` | 百亿级 | Cohere 企业级模型，工具调用强 | 64GB+ |
+
+#### 代码专用
+
+| 模型 | 可用规模 | 特点 | 适合设备 |
+| --- | --- | --- | --- |
+| `qwen3-coder` | 多档（含大参数版） | Qwen 最新代码模型，Agent / 工具调用更强 | 64GB+ |
+| `qwen3-coder-next` | 大参数 MoE | 新一代代码模型 | 128GB+ 体验更好 |
+| `deepseek-coder-v2` | 16B / 236B（MoE） | 236B 激活参数小，128GB 可跑 | 128GB+ |
+| `codeqwen` / `codegeex4` | 多档 | 中文代码场景备选 | 32GB+ |
+| `starcoder2` / `codestral` | 中大档 | 多语言代码补全 | 32GB+ |
+
+#### 超长上下文 / 其他
+
+| 模型 | 特点 | 备注 |
+| --- | --- | --- |
+| `yarn-llama2` / `yarn-mistral` | 超长上下文（YaRN 扩展） | 长文档分析场景 |
+| `qwen3-vl` / `qwen2.5vl` | 视觉语言多模态 | 图像问答、OCR |
+| `deepseek-ocr` | 专用 OCR 模型 | 文档结构化提取 |
+| `bge-m3` / `qwen3-embedding` | Embedding 模型 | RAG 检索增强 |
+
+> ⚠️ **注意：**上表的"可用规模"来自官方库当前 tag，模型迭代很快，**拉取前务必以官方页面为准**；同一模型名下的 tag 会随时增加或下线。
+
+### A.3 从哪里查最新模型（权威渠道）
+
+| 渠道 | 地址 / 命令 | 用途 |
+| --- | --- | --- |
+| **Ollama 官方模型库** | <https://ollama.com/library> | 最权威；每个模型页有全部 tag、参数量、体积、许可证 |
+| **Ollama 官方搜索** | <https://ollama.com/search> | 按关键词找模型（如 `70b`、`coder`、`vl`） |
+| **模型详情页** | `https://ollama.com/library/<模型名>` | 查看 tag 列表、`ollama pull` 命令、系统提示词示例 |
+| **Hugging Face** | <https://huggingface.co/models?library=gguf> | GGUF 格式模型源头，可按参数量/量化筛选 |
+| **本地命令** | `ollama list` | 看本机已装模型 |
+| **本地查看** | `ollama show <模型名>` | 看已装模型的参数量、上下文、许可证等详情 |
+
+典型查询流程：
+
+```bash
+# 1. 官网找模型名，例如 qwen3.5
+# 2. 看该模型页确认有哪些 tag（如 122b、235b）
+# 3. 按内存选一个拉取
+ollama pull qwen3.5:122b
+
+# 4. 查看体积与运行占用
+ollama list
+ollama run qwen3.5:122b
+ollama ps
+```
+
+### A.4 选型建议
+
+- **内存优先**：先用 `ollama pull` 看下载体积，体积 ≈ 运行时权重占用；超出物理内存就会 swap 到磁盘，速度从几十 tok/s 掉到个位数。
+- **MoE 优先**：同等内存下，MoE（如 `30B-A3B`、`236B-A16B`）比同总参数量的稠密模型更快，因为只激活部分专家。
+- **上下文要留余量**：`num_ctx` 越大 KV cache 越大，长上下文场景要在模型规模和 ctx 之间权衡。
+- **先在云上试**：超大模型（70B+）本地拉取前，可先用云 API 验证任务是否真的需要该规模，避免下载几百 GB 后才发现用不上。
