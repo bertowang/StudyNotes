@@ -190,7 +190,11 @@ ollama pull mxbai-embed-large
 # 推荐用 pipx 隔离环境
 brew install pipx
 pipx ensurepath
-pipx install open-webui
+
+# 指定 Python 版本安装（见下方说明）
+pipx install --python 3.12 open-webui
+# 或用完整路径：
+# pipx install --python /Users/bert/.local/bin/python3.12 open-webui
 
 # 启动（浏览器开 http://localhost:8080）
 open-webui serve
@@ -198,6 +202,33 @@ open-webui serve
 # 首启会下载 Embedding 模型，想秒起：
 OFFLINE_MODE=true open-webui serve
 ```
+
+> 💡 **名词解释 — pipx 与 pip 的区别：**`pip` 是**包管理器**，把库装进当前 Python 环境；`pipx` 是**应用安装器**，为每个命令行应用（如 open-webui、black、yt-dlp）自动创建独立 venv，避免不同应用的依赖版本互相冲突，且能一键干净卸载。装 open-webui 这类**带一堆依赖、可直接运行的应用**，用 pipx 更合适。
+>
+> 💡 **名词解释 — pipx 与 conda：**`conda` 是跨语言的**环境与包管理器**，能装 Python/R/C++ 库及 CUDA 等系统依赖，适合搭建数据科学整套环境（如本机 Miniconda）；`pipx` 只专注装 Python 命令行应用，一个应用一个 venv，即装即用。两者互补：项目开发环境用 conda，全局命令行工具用 pipx。
+>
+> 💡 **名词解释 — pipx 与 uv：**`uv` 是 Rust 写的**全能 Python 工具链**，覆盖包管理（`uv pip`）、项目管理（`uv run`）、Python 版本管理（`uv python`）、应用安装（`uv tool`）四大块，速度比传统工具快 10–100 倍。`uv tool install --python 3.12 open-webui` 与 pipx 几乎等价；而且 pipx 1.18 本身就**以 uv 为安装后端**（`pipx environment` 可见 `PIPX_RESOLVED_BACKEND=uv`），所以二者并非对手，pipx 是站在 uv 肩膀上的轻量封装。
+>
+> 💡 **`uv python list` 为什么能看到所有 Python 版本？**它列的是**已安装 + 官方可下载**的合集，而非仅 PATH 里的：
+> - **带具体路径的行**（如 `/opt/homebrew/bin/python3.15`、`/usr/bin/python3`、Miniconda 的 `python3.13`、uv 自管的 `~/.local/share/uv/python/...`）：uv 会主动扫描各标准安装位置，并解析软链，所以散落在 Homebrew / conda / 系统 / uv 各处的 Python 都能汇总显示。用 `--only-installed` 可只看这部分。
+> - **标 `<download available>` 的行**（如 3.14.7、3.11.16、PyPy、GraalPy）：来自 uv 内置的 **python-build-standalone 发行清单**，列出官方提供预编译包、可一键下载的版本，`uv python install 3.12` 即会下载到 `~/.local/share/uv/python/`。
+> - 因此它既是"本机 Python 盘点工具"，也是"可安装版本目录"；排查多版本冲突时，用它比逐个 `python3.x --version` 高效得多。
+
+> ⚠️ **务必指定 Python 版本，否则安装失败：**
+> >
+> > **报错：**直接 `pipx install open-webui` 时，若默认解释器为 Python 3.15，会报 `No solution found when resolving dependencies ... onnxruntime has no wheels with a matching Python ABI tag (e.g., cp315)`。
+> >
+> > **原因：**open-webui（当前最新 0.13.4）要求 `Python >=3.11,<3.13`，依赖 `onnxruntime==1.26.0` 没有 cp315 的 wheel。
+> >
+> > **默认版本从哪来？**这不是用户配置的，而是 pipx 的自动推导：
+> > - Homebrew 安装的 pipx，其 shebang 指向 `/opt/homebrew/Cellar/pipx/<版本>/libexec/bin/python`
+> > - 该 python 软链到 Homebrew 的 `python@3.15`
+> > - 用户既未设 `PIPX_DEFAULT_PYTHON`，也没有 `pipx.toml`，于是 pipx 拿**自身解释器**当默认值
+> > - 用 `pipx environment` 可验证：`PIPX_DEFAULT_PYTHON=/opt/homebrew/opt/python@3.15/bin/python3.15`（位于 Derived values 段，说明是推导值而非用户设置）
+> >
+> > **修正优先级：**`--python` 参数 > `PIPX_DEFAULT_PYTHON` 环境变量 > `pipx.toml` > pipx 自身解释器。若想永久修复，在 `~/.zshrc` 加：`export PIPX_DEFAULT_PYTHON=/Users/bert/.local/bin/python3.12`。
+
+> 💡 **名词解释 — shebang：**中文常译"释伴"或"解释器声明"，指脚本文件第一行的 `#!...` 特殊注释（如 `#!/bin/bash`），它告诉操作系统**用哪个解释器来执行这个脚本**。pipx 本身就是一个 Python 脚本，其 shebang 写死了 Python 路径，因此运行时绑定了特定版本的解释器。
 
 也可用桌面版：https://github.com/open-webui/open-webui/releases 下载 Open WebUI Desktop（原生 arm64 安装包，开箱即用）。
 
