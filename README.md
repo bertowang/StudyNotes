@@ -72,6 +72,7 @@
 | [边缘AI学习指导](边缘AI学习指导.md) | 边缘 AI 部署的全景学习路线 |
 | [Android边缘AI实战攻略](Android边缘AI实战攻略.md) | Android 平台端侧 AI 落地实战 |
 | [iPhone边缘AI实战攻略](iPhone边缘AI实战攻略.md) | iOS/iPhone 平台端侧 AI 落地实战 |
+| [Ollama与OpenWebUI-算法验证完整攻略](Ollama与OpenWebUI-算法验证完整攻略.md) | macOS Apple Silicon 上用 Ollama + Open WebUI 做本地 LLM 算法验证 |
 
 ---
 
