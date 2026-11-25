@@ -2,7 +2,7 @@
 
 **作者**：汪亮（bertonwang）  
 **邮箱**：<47608843@qq.com>  
-**版本**：v1.0 ｜ **最后更新**：2026-11-24
+**版本**：v1.1 ｜ **最后更新**：2026-11-25
 
 > 转载或引用请保留作者署名与本文链接，欢迎来信交流与勘误。
 >
@@ -94,7 +94,7 @@ Ollama (localhost:11434)  ← 介绍对象就是这层
       ↓
 llama.cpp / MLX + Metal
       ↓
-Qwen2.5-14B-Q4_K_M (GGUF)
+Qwen3-Coder-30B-A3B-Q4_K_M (GGUF)
 ```
 
 ### 各层职责拆解
@@ -111,9 +111,9 @@ Qwen2.5-14B-Q4_K_M (GGUF)
 
 真正的计算层：把权重映射进内存，在 Apple Silicon 上经 Metal 走 GPU。llama.cpp 兼容 GGUF 最全、最稳定；MLX 是 Apple 原生框架，M 系列上通常再快 10–20%。注意 Docker 里的 Ollama 拿不到 Apple GPU（见第 04 章）。
 
-#### ④ L4 权重 · Qwen2.5-14B-Q4_K_M（GGUF）
+#### ④ L4 权重 · Qwen3-Coder-30B-A3B-Q4_K_M（GGUF）
 
-GGUF 是 llama.cpp 生态的权重容器，Q4_K_M 是 4bit 混合量化：约 8–11GB，速度与质量平衡。量化档越低越快越省内存，但精度略降；Q5/Q8 更适合质量优先的场景。
+GGUF 是 llama.cpp 生态的权重容器，Q4_K_M 是 4bit 混合量化。本攻略的代码主力模型是 **Qwen3-Coder-30B**（MoE 架构，30.5B 总参数、激活约 3B），Q4_K_M 权重约 **18GB**：靠 MoE 只激活部分专家，在 32GB 机器上能跑动且保持不错速度。量化档越低越省内存但精度略降；内存有余量可上更高量化档。
 
 ### 平替方案特点对比
 
@@ -128,7 +128,7 @@ GGUF 是 llama.cpp 生态的权重容器，Q4_K_M 是 4bit 混合量化：约 8�
 | L2 服务 | Ollama | LocalAI | 多后端、OpenAI 兼容 | 接入既有兼容生态 |
 | L3 推理 | llama.cpp + Metal | MLX / mlx-lm | Apple 原生，M 系列通常快 10–20% | 速度优先 |
 | L4 权重 | Q4_K_M | Q5_K_M / Q8_0 | 精度更高、体积更大、更慢 | 质量优先，内存有余量 |
-| L4 权重 | Qwen2.5-14B | Qwen3-30B-A3B MoE | 激活参数小，32GB 可跑大模型 | 想体验更大模型 |
+| L4 权重 | Qwen3-Coder-30B-A3B MoE | Qwen2.5-14B 稠密 | 稠密档更省内存、更轻量 | 内存吃紧或追求更快响应 |
 
 > **替换原则：**只要上层遵守 OpenAI 兼容 API，L1 与 L2 可以独立替换；L3/L4 决定速度与质量，换量化档或后端时保持 `num_ctx` 等参数一致，才能做公平对比。
 
@@ -138,11 +138,13 @@ M1 Pro 的统一内存里，GPU 实际可用约 **22–24GB**（macOS 默认 wir
 
 | 模型规模 | 量化档 | 权重占用 | 推荐 ctx | 适合做什么 |
 | --- | --- | --- | --- | --- |
-| 7B / 8B | BF16 / Q8 | ~9–14GB | 32K | 日常主力，留足余量给 IDE/浏览器 |
-| 14B | Q4_K_M | ~8–11GB | 8–32K | **性价比最优档**，中文/代码都够用 |
+| 7B / 8B | BF16 / Q8 | ~9–14GB | 32K | 轻量快速，留足余量给 IDE/浏览器 |
+| 14B 稠密 | Q4_K_M | ~8–11GB | 8–32K | 性价比档，中文/代码够用；内存吃紧时的回退选择 |
+| **30B-A3B MoE（Qwen3-Coder）** | **Q4_K_M** | **~18GB** | **8–32K** | **本攻略代码主力**：激活参数小，32GB 可跑，速度质量均衡 |
 | 27B / 32B 稠密 | Q4_K_M | ~16–20GB | 8K | 能跑，长上下文会 swap，速度掉档 |
-| 30B-A3B MoE | Q4 | 激活小 | 8–16K | **32GB 大模型的性价比首选**，20–40 tok/s |
 | 70B | — | >32GB | — | 必走 swap，本地验证不推荐 |
+
+> 📌 **关于 30B MoE 的上下文：**Qwen3-Coder-30B 原生支持最高 256K 上下文，但 32GB 内存下**实际建议设 `num_ctx` 8192–32768**。KV cache 随上下文线性增长，盲目开满会触发 swap；代码分析场景 32K 已足够覆盖多数工程文件。
 
 > ⚠️ **观察内存压力：**活动监视器出现“内存压力变黄”就降模型或降 ctx。GPU 一旦 swap 到 SSD，速度会从 30+ tok/s 掉到个位数，且伤固态硬盘。
 
@@ -175,8 +177,8 @@ ollama serve   # 前台运行，看日志；后台用 brew services
 ```bash
 # 中文通用
 ollama pull qwen2.5:14b
-# 代码验证
-ollama pull qwen2.5-coder:14b
+# 代码验证（本攻略主力：30B MoE，约 18GB）
+ollama pull qwen3-coder:30b
 # 推理链 / 思维链
 ollama pull deepseek-r1:14b
 # 小模型快速交互
@@ -257,12 +259,13 @@ Web 端：**设置 → 连接**，确认 Ollama API 为 `http://localhost:11434`
 
 | 用途 | 推荐 | 命令 | 说明 |
 | --- | --- | --- | --- |
-| 中文通用主力 | Qwen2.5 14B | `ollama pull qwen2.5:14b` | 指令遵循、长文、工具调用均衡 |
-| 代码生成/解释 | Qwen2.5-Coder 14B | `ollama pull qwen2.5-coder:14b` | 代码验证首选 |
+| **代码主力（本攻略）** | **Qwen3-Coder 30B** | `ollama pull qwen3-coder:30b` | **MoE 30B-A3B，代码验证首选；约 18GB，256K 上下文原生支持** |
+| 中文通用备用 | Qwen2.5 14B | `ollama pull qwen2.5:14b` | 指令遵循、长文、工具调用均衡；内存吃紧时可回退 |
 | 推理链 | DeepSeek-R1 14B | `ollama pull deepseek-r1:14b` | 显式思维链，慢但可解释 |
 | 轻量快速 | Llama 3.2 8B | `ollama pull llama3.2:8b` | 交互延迟低，适合当默认 |
-| MoE 大模型体验 | Qwen3-30B-A3B | `ollama pull qwen3:30b-a3b` | 激活小，32GB 可跑 |
 | RAG Embedding | nomic-embed-text | `ollama pull nomic-embed-text` | Open WebUI 默认，效果好 |
+
+> 💡 **为何选 Qwen3-Coder 30B 作代码主力：**它是 MoE 架构（总参数 30.5B、激活约 3B），代码能力显著强于 Qwen2.5-Coder 14B，同时靠"稀疏激活"把请求时的计算量控制在接近 3B 模型的水平，32GB 机器可跑。代价是权重占约 18GB，需给 KV cache 和系统留足余量。
 
 ## 06 日常操作速查
 
@@ -439,13 +442,13 @@ sudo sysctl iogpu.wired_limit_mb=26000
 
 ```
 Open WebUI (localhost:8080) ─┐
-                             ├─→ Ollama (localhost:11434) → qwen2.5-coder:14b
+                             ├─→ Ollama (localhost:11434) → qwen3-coder:30b
 VS Code + Continue 插件 ─────┘
 ```
 
 - Ollama 是**后端服务**，Open WebUI 和 Continue 只是两个**并列的客户端**，都通过 HTTP 调 Ollama 的 API。
 - 只要 `ollama serve`（或 `brew services`）在跑，两个前端随时可连，互不冲突。
-- **内存不会翻倍**：同一个模型（`qwen2.5-coder:14b`）只会被 Ollama 加载一份到 GPU/内存，两个客户端共享；只有同时发请求才会排队等待。
+- **内存不会翻倍**：同一个模型（`qwen3-coder:30b`）只会被 Ollama 加载一份到 GPU/内存，两个客户端共享；只有同时发请求才会排队等待。
 
 > ✅ **结论：**不必 `stop open-webui`。想同时用浏览器问答和 IDE 写代码就都开着；想省资源，停掉 Open WebUI 进程（`open-webui serve` 所在终端 Ctrl+C，或 `brew services stop open-webui`）也不影响 VS Code 调用 Ollama。
 
@@ -454,7 +457,7 @@ VS Code + Continue 插件 ─────┘
 如果**完全不需要 Open WebUI**，最精简的组合只有三层：
 
 ```
-VS Code (Continue 插件) → Ollama 服务 → qwen2.5-coder:14b
+VS Code (Continue 插件) → Ollama 服务 → qwen3-coder:30b
 ```
 
 部署步骤：
@@ -463,23 +466,23 @@ VS Code (Continue 插件) → Ollama 服务 → qwen2.5-coder:14b
 
 ```bash
 ollama serve                       # 已在跑可跳过；或用 brew services start ollama
-ollama list                        # 确认有 qwen2.5-coder:14b
+ollama list                        # 确认有 qwen3-coder:30b
 curl http://localhost:11434/api/version   # 应返回 {"version":"..."}
 ```
 
-**② （可选但推荐）建一个代码专用模型**
+**② （可选）用 Modelfile 固化参数与中文指令**
 
-默认的 `num_ctx` 偏小（约 4K），分析源码容易截断。用 Modelfile 调大上下文并固化中文指令：
+Qwen3-Coder-30B 原生支持 256K 上下文、无需靠 Modelfile 调大；但 32GB 内存下建议把 `num_ctx` 收到 8–32K，避免 KV cache 挤占内存触发 swap。用 Modelfile 固化推荐参数与中文指令：
 
 ```bash
-cat > qwen-coder-code.Modelfile <<'EOF'
-FROM qwen2.5-coder:14b
+cat > qwen3-coder-code.Modelfile <<'EOF'
+FROM qwen3-coder:30b
 PARAMETER num_ctx 32768
 PARAMETER temperature 0.2
-PARAMETER top_p 0.9
+PARAMETER top_p 0.8
 SYSTEM "你是资深代码助手。回答用中文，代码给出注释。分析时先给结论再给依据，指出潜在 bug 与改进点。请严格基于给定上下文回答，不要臆造。"
 EOF
-ollama create qwen-coder-code -f qwen-coder-code.Modelfile
+ollama create qwen3-coder-code -f qwen3-coder-code.Modelfile
 ```
 
 **③ 安装 Continue 插件**
@@ -495,27 +498,50 @@ ollama create qwen-coder-code -f qwen-coder-code.Modelfile
 
 **④ 配置 Continue 连接 Ollama**
 
-Continue 新版本用 `~/.continue/config.yaml`：
+Continue 新版本用 `~/.continue/config.yaml`（以下为按角色分工的完整示例）：
 
 ```yaml
+name: Main Config
+version: 1.0.0
+schema: v1
 models:
-  - name: qwen2.5-coder:14b (本地)
+  # Chat / 编辑主力：30B 代码模型
+  - name: qwen3-coder:30b
     provider: ollama
-    model: qwen2.5-coder:14b       # 与 ollama list 里的名字完全一致
+    model: qwen3-coder:30b         # 与 ollama list 里的名字完全一致
     apiBase: http://localhost:11434
+    roles: [chat, edit, apply, summarize]
+
+  # Chat 备用：通用 14B（内存吃紧时可切到此模型）
+  - name: qwen2.5:14b
+    provider: ollama
+    model: qwen2.5:14b
+    apiBase: http://localhost:11434
+    roles: [chat, summarize]
+
+  # @codebase 全库索引
+  - name: nomic-embed-text
+    provider: ollama
+    model: nomic-embed-text:latest
+    apiBase: http://localhost:11434
+    roles: [embed]
 ```
 
-若用第 ② 步的专用模型，把 `model` 改为 `qwen-coder-code`。老版本用 `~/.continue/config.json`：
+若用第 ② 步的专用模型，把 `name` 和 `model` 改为 `qwen3-coder-code`。老版本用 `~/.continue/config.json`：
 
 ```json
 {
   "models": [{
-    "title": "Qwen2.5-Coder 14B",
+    "title": "Qwen3-Coder 30B",
     "provider": "ollama",
-    "model": "qwen2.5-coder:14b"
+    "model": "qwen3-coder:30b"
   }]
 }
 ```
+
+> ⚠️ **两个常见坑（实测）：**
+> 1. **Chat 下拉框只显示带 `chat` 角色的模型**——`nomic-embed-text` 配 `roles: [embed]`，不会出现在下拉框里，它只在 `@codebase` 时幕后工作，属正常现象。
+> 2. **别在 Onboarding 引导页点 Connect**——该页的三个模型（`llama3.1:8b`、`qwen2.5-coder:1.5b-base`、`nomic-embed-text`）是硬编码的，点 Connect 会把它们写回 `config.yaml`，造成"没装的模型却出现在下拉框"。直接关掉引导页即可。
 
 **⑤ 验证**
 
@@ -531,7 +557,7 @@ models:
 | Edit / Apply 模式 | 描述需求，让模型直接改代码 |
 | Tab 补全 | 行内代码补全（需模型支持 FIM） |
 
-> ⚠️ **能力边界：**14B 模型做单文件分析、函数级改写、代码解释很顺手；但**多步骤 Agent 任务**（自动跨十几个文件重构）规划能力有限，这类任务建议换云模型或更大的本地模型（如 30B MoE）。
+> ⚠️ **能力边界：**Qwen3-Coder-30B 做单文件分析、函数级改写、代码解释都很顺手，MoE 架构配合工具调用（tools）能力，比 14B 更适合 Agent 类任务；但**超大规模多步骤任务**（自动跨几十个文件重构、长链条规划）仍不及云端旗舰模型，这类场景建议换云模型或更大参数档。
 
 ### 11.4 接入方式横向对比
 
@@ -546,13 +572,13 @@ models:
 
 ---
 
-> **一句话总结：**M1 Pro 32GB 个人验证 = Ollama 原生 + Open WebUI(pip)，14B Q4 当主力，MoE 30B 尝鲜，32B 稠密只做短上下文；要速度补 mlx-lm，要训练上云；写代码则把 VS Code + Continue 直接接到 Ollama，无需停 Open WebUI。
+> **一句话总结：**M1 Pro 32GB 个人验证 = Ollama 原生 + Open WebUI(pip)，代码主力用 Qwen3-Coder-30B（MoE，约 18GB），通用备用 Qwen2.5-14B，32B 稠密只做短上下文；要速度补 mlx-lm，要训练上云；写代码则把 VS Code + Continue 直接接到 Ollama，无需停 Open WebUI。
 >
 > 文档基于 Ollama / Open WebUI 官方开源仓库整理，命令请以各自最新版本文档为准。
 
 ## 附录 A：更高性能设备可用的开源模型与查询渠道
 
-本文推荐的模型（14B Q4、30B-A3B MoE 等）是按 **M1 Pro / 32GB** 这台机器的内存与 Metal 带宽选的。若换成更强设备（更大统一内存的 Mac、或多卡 NVIDIA 工作站），可解锁的开源模型范围会大很多。
+本文推荐的模型（代码主力 Qwen3-Coder-30B-A3B、通用备用 Qwen2.5-14B 等）是按 **M1 Pro / 32GB** 这台机器的内存与 Metal 带宽选的。若换成更强设备（更大统一内存的 Mac、或多卡 NVIDIA 工作站），可解锁的开源模型范围会大很多。
 
 ### A.1 先估算：你的设备能跑多大的模型
 
@@ -560,7 +586,7 @@ models:
 
 | 设备内存 | 可跑规模（Q4 量化） | 说明 |
 | --- | --- | --- |
-| 32GB（本文基准） | 14B 稠密 / 30B MoE | 主力档，留余量给系统 |
+| 32GB（本文基准） | 30B MoE（如 Qwen3-Coder，约 18GB）/ 14B 稠密 | 30B MoE 作主力需留足 ctx 与系统余量 |
 | 64GB | 32B 稠密 / 70B Q4（勉强） | 70B 需降 ctx，避免 swap |
 | 128GB | 70B Q4 / 120B MoE | 接近满血推理体验 |
 | 192GB+ / 多卡 GPU | 180B+ MoE、671B 满血 | 需专业硬件与并行策略 |
@@ -592,7 +618,7 @@ ollama ps               # 运行时看实际内存占用
 
 | 模型 | 可用规模 | 特点 | 适合设备 |
 | --- | --- | --- | --- |
-| `qwen3-coder` | 多档（含大参数版） | Qwen 最新代码模型，Agent / 工具调用更强 | 64GB+ |
+| `qwen3-coder:30b` | 30B-A3B MoE（约 18GB） | **本文代码主力**，Qwen 最新代码模型，Agent / 工具调用强，原生 256K 上下文 | 32GB 可跑，64GB+ 更从容 |
 | `qwen3-coder-next` | 大参数 MoE | 新一代代码模型 | 128GB+ 体验更好 |
 | `deepseek-coder-v2` | 16B / 236B（MoE） | 236B 激活参数小，128GB 可跑 | 128GB+ |
 | `codeqwen` / `codegeex4` | 多档 | 中文代码场景备选 | 32GB+ |
