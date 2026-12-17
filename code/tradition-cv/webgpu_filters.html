@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WebGPU 传统图像处理示例 · 3×3 卷积</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #222; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  canvas { border: 1px solid #ccc; max-width: 480px; }
+  select, button { font-size: 14px; padding: 4px 8px; }
+  code { background: #f6f8fa; padding: 1px 4px; }
+</style>
+</head>
+<body>
+<h1>WebGPU 传统图像处理：3×3 卷积（C.1 / C.2 / F.1）</h1>
+<p>需支持 WebGPU 的浏览器（Chrome / Edge 113+），并通过 <code>localhost</code> 或 HTTPS 打开本文件。</p>
+<p>
+  <input type="file" id="file" accept="image/*">
+  <select id="op">
+    <option value="gray">灰度化</option>
+    <option value="box">均值模糊 3×3（C.1）</option>
+    <option value="gauss">高斯模糊 3×3（C.2）</option>
+    <option value="sharpen">锐化 3×3（C.7）</option>
+    <option value="sobel">Sobel 边缘（F.1）</option>
+  </select>
+  <button id="run">运行</button>
+  <span id="status"></span>
+</p>
+<div class="row">
+  <div><h3>原图</h3><canvas id="src"></canvas></div>
+  <div><h3>结果</h3><canvas id="dst"></canvas></div>
+</div>
+
+<script type="module">
+const KERNELS = {
+  gray:    [0, 0, 0, 0, 1, 0, 0, 0, 0],
+  box:     Array(9).fill(1 / 9),
+  gauss:   [1, 2, 1, 2, 4, 2, 1, 2, 1].map(v => v / 16),
+  sharpen: [0, -1, 0, -1, 5, -1, 0, -1, 0],
+  sobel:   [-1, 0, 1, -2, 0, 2, -1, 0, 1],
+};
+
+const shader = /* wgsl */ `
+struct Params {
+  width  : u32,
+  height : u32,
+  mode   : u32,        // 0 = 普通 3x3 卷积, 1 = Sobel 梯度幅值
+  _pad   : u32,
+  kernel : array<f32, 9>,
+};
+@group(0) @binding(0) var<storage, read>       src    : array<f32>;
+@group(0) @binding(1) var<storage, read_write> dst    : array<f32>;
+@group(0) @binding(2) var<storage, read>       params : Params;
+
+// 边界复制：对应 OpenCV 的 BORDER_CLAMP
+fn at(x: i32, y: i32) -> f32 {
+  let cx = clamp(x, 0, i32(params.width) - 1);
+  let cy = clamp(y, 0, i32(params.height) - 1);
+  return src[u32(cy) * params.width + u32(cx)];
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let x = i32(gid.x);
+  let y = i32(gid.y);
+  if (x >= i32(params.width) || y >= i32(params.height)) { return; }
+  let idx = u32(y) * params.width + u32(x);
+
+  if (params.mode == 1u) {
+    // Sobel：x/y 两个方向核，取梯度幅值
+    let kx = array<f32, 9>(-1.0, 0.0, 1.0, -2.0, 0.0, 2.0, -1.0, 0.0, 1.0);
+    let ky = array<f32, 9>(-1.0, -2.0, -1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 1.0);
+    var gx = 0.0;
+    var gy = 0.0;
+    for (var j = -1; j <= 1; j = j + 1) {
+      for (var i = -1; i <= 1; i = i + 1) {
+        let k = u32((j + 1) * 3 + (i + 1));
+        let p = at(x + i, y + j);
+        gx = gx + p * kx[k];
+        gy = gy + p * ky[k];
+      }
+    }
+    dst[idx] = clamp(length(vec2<f32>(gx, gy)) / 4.0, 0.0, 1.0);
+    return;
+  }
+
+  // 通用 3x3 卷积：A.5 卷积的离散形式
+  var sum = 0.0;
+  for (var j = -1; j <= 1; j = j + 1) {
+    for (var i = -1; i <= 1; i = i + 1) {
+      let k = u32((j + 1) * 3 + (i + 1));
+      sum = sum + at(x + i, y + j) * params.kernel[k];
+    }
+  }
+  dst[idx] = clamp(sum, 0.0, 1.0);
+}
+`;
+
+let device, pipeline;
+const status = document.getElementById('status');
+
+async function init() {
+  if (!navigator.gpu) { status.textContent = '当前浏览器不支持 WebGPU'; return; }
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) { status.textContent = '未找到可用的 GPU 适配器'; return; }
+  device = await adapter.requestDevice();
+  const module = device.createShaderModule({ code: shader });
+  pipeline = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module, entryPoint: 'main' },
+  });
+  status.textContent = 'WebGPU 已就绪';
+}
+init();
+
+async function run() {
+  if (!device) return;
+  const file = document.getElementById('file').files[0];
+  if (!file) { status.textContent = '请先选择图片'; return; }
+
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  await img.decode();
+  const w = img.naturalWidth, h = img.naturalHeight;
+
+  const srcCanvas = document.getElementById('src');
+  srcCanvas.width = w; srcCanvas.height = h;
+  const sctx = srcCanvas.getContext('2d');
+  sctx.drawImage(img, 0, 0);
+  const rgba = sctx.getImageData(0, 0, w, h).data;
+
+  // 灰度化在 CPU 侧完成（A.2 亮度公式），随后交给 GPU 做 3x3 卷积
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    gray[i] = (0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]) / 255;
+  }
+
+  const op = document.getElementById('op').value;
+  const mode = op === 'sobel' ? 1 : 0;
+  const kernel = KERNELS[op];
+
+  // Params: 4 个 u32 (16B) + 9 个 f32 (36B) = 52B，storage buffer 按 4B 对齐
+  const paramsData = new ArrayBuffer(52);
+  const pv = new DataView(paramsData);
+  pv.setUint32(0, w, true);
+  pv.setUint32(4, h, true);
+  pv.setUint32(8, mode, true);
+  pv.setUint32(12, 0, true);
+  for (let i = 0; i < 9; i++) pv.setFloat32(16 + i * 4, kernel[i], true);
+
+  const srcBuf = device.createBuffer({
+    size: gray.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  const dstBuf = device.createBuffer({
+    size: gray.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const parBuf = device.createBuffer({
+    size: 52, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  const readBuf = device.createBuffer({
+    size: gray.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+
+  device.queue.writeBuffer(srcBuf, 0, gray);
+  device.queue.writeBuffer(parBuf, 0, paramsData);
+
+  const bindGroup = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: srcBuf } },
+      { binding: 1, resource: { buffer: dstBuf } },
+      { binding: 2, resource: { buffer: parBuf } },
+    ],
+  });
+
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bindGroup);
+  pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+  pass.end();
+  encoder.copyBufferToBuffer(dstBuf, 0, readBuf, 0, gray.byteLength);
+  device.queue.submit([encoder.finish()]);
+
+  await readBuf.mapAsync(GPUMapMode.READ);
+  const out = new Float32Array(readBuf.getMappedRange().slice(0));
+  readBuf.unmap();
+
+  const dstCanvas = document.getElementById('dst');
+  dstCanvas.width = w; dstCanvas.height = h;
+  const dctx = dstCanvas.getContext('2d');
+  const outImg = dctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const v = Math.round(out[i] * 255);
+    outImg.data[i * 4] = outImg.data[i * 4 + 1] = outImg.data[i * 4 + 2] = v;
+    outImg.data[i * 4 + 3] = 255;
+  }
+  dctx.putImageData(outImg, 0, 0);
+  status.textContent = `完成：${w}×${h}，${Math.ceil(w / 8) * Math.ceil(h / 8)} 个工作组`;
+}
+
+document.getElementById('run').addEventListener('click', run);
+</script>
+</body>
+</html>
