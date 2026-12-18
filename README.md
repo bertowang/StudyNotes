@@ -218,6 +218,7 @@
 | 文档 | 简介 |
 | --- | --- |
 | [播放器音画同步设计与实现](播放器音画同步设计与实现.md) | 播放端音画同步机制 |
+| [播放器音画同步_高效等待方案与VLC_GStreamer实现剖析](播放器音画同步_高效等待方案与VLC_GStreamer实现剖析.md) | 按 PTS 等待渲染的跨平台高效 sleep 方案：绝对 deadline + 可取消阻塞 + 醒来校验 + late 丢帧五条纪律，三平台原语对照，VLC/GStreamer 真实调用栈剖析，以及自研选型（含 FFmpeg lib 播放器怎么选等待库） |
 | [PCR与PLL时钟恢复原理](PCR与PLL时钟恢复原理.md) | 程序员视角讲透 MPEG-TS 的 PCR 机制：STC 如何由数字 PLL 从 PCR 恢复 27MHz 并用 PTS/DTS 裁决音画同步，含模空间鉴相、PI 滤波、NCO、ppm 换算及 TS/FLV/fMP4 场景对比 |
 | [播放器中YUV视频帧的GPU渲染详解](播放器中YUV视频帧的GPU渲染详解.md) | YUV 视频帧的 GPU 渲染 |
 | [VLC源码学习指南](VLC源码学习指南.md) | VLC 播放器源码学习入门 |
